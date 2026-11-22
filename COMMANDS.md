@@ -73,6 +73,27 @@ Produces:
 - `models/club_tfidf.joblib`
 - `models/baseline_metrics.json`
 
+## 5b. Train left / center / right (five embeddings × two heads)
+
+Embeddings: binary bag of words, bag of words, word2vec, TF-IDF, frozen HerBERT.
+Heads: balanced logistic regression, and a 3-layer MLP (`Linear → ReLU → Linear → ReLU → Linear`).
+
+```bash
+uv run train-side --splits-dir data/term9/splits --output-dir models/side
+```
+
+One cell of the grid:
+
+```bash
+uv run train-side --embedding tfidf herbert --head logreg
+uv run train-side --embedding word2vec --head mlp
+```
+
+Notebook (same training functions): `src/data_mining_project/notebooks/train_side.ipynb`
+
+Produces `models/side/<embedding>_<head>.joblib` and `models/side/metrics.json`.
+Feature caches land in `data/term9/features/`. HerBERT reuses `data/term9/embeddings/` when `meta.json` matches.
+
 ## 6. Predict
 
 ```bash

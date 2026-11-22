@@ -11,6 +11,8 @@ from data_mining_project.utils.client import configure_logging
 
 logger = logging.getLogger(__name__)
 
+SIDE_LABELS: tuple[str, ...] = ("left", "center", "right")
+
 # Club -> side for terms 9 and 10.
 # niez. is dropped for side training (no clear label).
 CLUB_TO_SIDE: dict[str, str] = {

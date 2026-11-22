@@ -5,7 +5,7 @@ TEXT      ?= Musimy obniżyć podatki dla przedsiębiorców i ograniczyć biurok
 TERMS     ?= 9,10
 
 .DEFAULT_GOAL := help
-.PHONY: help setup fetch fetch10 prepare-term prepare-combined train predict predict-club notebook clean clean-all all
+.PHONY: help setup fetch fetch10 prepare-term prepare-combined train train-side predict predict-club notebook clean clean-all all
 
 help:
 	@echo "Kolejnosc (druga kadencja = term 10):"
@@ -15,6 +15,7 @@ help:
 	@echo "  4) make prepare-term SEJM_TERM=9    # odswiez term 9 jesli trzeba"
 	@echo "  5) make prepare-combined           # polacz 9+10, zrob splity"
 	@echo "  6) make train                      # TF-IDF side + club"
+	@echo "     make train-side                 # left/center/right: BoW, word2vec, TF-IDF, HerBERT"
 	@echo "  7) make notebook                   # presentation.ipynb"
 	@echo ""
 	@echo "Predykcja:"
@@ -43,6 +44,9 @@ prepare-combined:
 
 train:
 	uv run train-baseline --splits-dir data/combined/splits --output-dir models
+
+train-side:
+	uv run train-side --splits-dir data/term9/splits --output-dir models/side
 
 predict:
 	uv run predict-side "$(TEXT)"
