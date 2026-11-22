@@ -143,6 +143,4 @@ def _looks_like_preamble(preamble: str) -> bool:
         return True
     if ":" in stripped or len(stripped.split()) <= 25:
         return True
-    if not re.search(r"[.!?]$", stripped) and len(stripped) <= 180:
-        return True
-    return False
+    return bool(not re.search(r"[.!?]$", stripped) and len(stripped) <= 180)

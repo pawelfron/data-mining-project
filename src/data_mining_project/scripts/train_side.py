@@ -35,7 +35,13 @@ from sklearn.multiclass import OneVsRestClassifier
 from data_mining_project.scripts.labels import SIDE_LABELS
 from data_mining_project.utils.client import configure_logging
 from data_mining_project.utils.herbert import DEFAULT_BATCH_SIZE, DEFAULT_MAX_LENGTH, DEFAULT_MODEL_NAME
-from data_mining_project.utils.mlp_head import fit_mlp, predict_mlp, state_dict_numpy
+from data_mining_project.utils.mlp_head import (
+    ThreeLayerMLP,
+    fit_mlp,
+    load_state_dict_numpy,
+    predict_mlp,
+    state_dict_numpy,
+)
 from data_mining_project.utils.side_features import EMBEDDING_NAMES, FeatureSet, prepare_features
 from data_mining_project.utils.word2vec import Word2VecConfig
 
@@ -248,6 +254,24 @@ def _save_bundle(
     }
     joblib.dump(bundle, path)
     logger.info("Saved %s", path)
+
+
+def predict_saved(path: Path, features: Any, *, batch_size: int = 256) -> np.ndarray:
+    """Predict side labels from a joblib bundle written by ``run_training``."""
+    bundle = joblib.load(path)
+    classes = list(bundle["classes"])
+    if bundle["head"] == "logreg":
+        return np.asarray(bundle["classifier"].predict(features))
+    spec = bundle["mlp"]
+    model = ThreeLayerMLP(
+        int(spec["input_dim"]),
+        len(classes),
+        int(spec["hidden_dim"]),
+        float(spec["dropout"]),
+    )
+    load_state_dict_numpy(model, spec["state_dict"])
+    model.eval()
+    return predict_mlp(model, features, classes, batch_size=batch_size)
 
 
 def _scores(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, Any]:
