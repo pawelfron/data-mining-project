@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -104,8 +105,13 @@ def run_training(
     herbert_model_name: str = DEFAULT_MODEL_NAME,
     herbert_max_length: int = DEFAULT_MAX_LENGTH,
     herbert_batch_size: int = DEFAULT_BATCH_SIZE,
+    transform: Callable[[FeatureSet], FeatureSet] | None = None,
 ) -> dict[str, Any]:
-    """Fit the requested embedding/head pairs and merge scores into metrics.json."""
+    """Fit the requested embedding/head pairs and merge scores into metrics.json.
+
+    ``transform`` runs after the embedding is loaded and before either head is
+    fit. It must return a new feature set; the source cache is left unchanged.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     if cache_dir is None:
         cache_dir = Path("data/term9/features")
@@ -133,6 +139,8 @@ def run_training(
             herbert_batch_size=herbert_batch_size,
             recompute=recompute_features,
         )
+        if transform is not None:
+            features = transform(features)
         metrics.setdefault(embedding, {})
         for head in heads:
             logger.info("Training %s / %s on %s speeches", embedding, head, f"{len(train_y):,}")

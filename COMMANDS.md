@@ -91,6 +91,8 @@ uv run train-side --embedding word2vec --head mlp
 
 Notebook (same training functions): `src/data_mining_project/notebooks/train_side.ipynb`
 
+PCA before the same 10 models, written to a separate directory so `models/side/` stays as-is: `src/data_mining_project/notebooks/train_side_pca.ipynb` (`models/side_pca/`).
+
 Produces `models/side/<embedding>_<head>.joblib` and `models/side/metrics.json`.
 Feature caches land in `data/term9/features/`. HerBERT reuses `data/term9/embeddings/` when `meta.json` matches.
 
