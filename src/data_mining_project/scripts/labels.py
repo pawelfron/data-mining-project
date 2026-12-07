@@ -13,6 +13,21 @@ logger = logging.getLogger(__name__)
 
 SIDE_LABELS: tuple[str, ...] = ("left", "center", "right")
 
+# Clubs that appear in the term 9 labeled speeches. Term 10 names in CLUB_TO_SIDE
+# (Razem, Konfederacja_KP, RozwojPlus, Demokracja, Polska2050-TD, PSL-TD, Centrum)
+# are not club-classification labels.
+TERM9_CLUBS: tuple[str, ...] = (
+    "KO",
+    "KP",
+    "Konfederacja",
+    "Kukiz15",
+    "LD",
+    "Lewica",
+    "PS",
+    "PiS",
+    "Polska2050",
+)
+
 # Club -> side for terms 9 and 10.
 # niez. is dropped for side training (no clear label).
 CLUB_TO_SIDE: dict[str, str] = {

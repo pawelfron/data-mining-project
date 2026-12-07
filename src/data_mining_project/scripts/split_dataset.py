@@ -1,4 +1,8 @@
-"""Split labeled speeches into train/val/test by speaker (member per term)."""
+"""Split labeled speeches into train/val/test by speaker (member per term).
+
+Kukiz15, LD, and PS are omitted. Speakers are stratified by club so each
+remaining club, including Konfederacja, contributes speeches to the test split.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,8 @@ from data_mining_project.utils.client import configure_logging
 logger = logging.getLogger(__name__)
 
 SPLITS = ("train", "val", "test")
+# Too few speakers to appear in every split.
+OMITTED_CLUBS = ("Kukiz15", "LD", "PS")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -28,7 +34,7 @@ def main(argv: list[str] | None = None) -> None:
     if missing:
         raise SystemExit(f"Input is missing columns: {', '.join(sorted(missing))}")
 
-    df = df.copy()
+    df = _omit_small_clubs(df)
     if "speaker_key" not in df.columns:
         if "term" in df.columns:
             df["speaker_key"] = df["term"].astype(str) + "_" + df["member_id"].astype(str)
@@ -43,6 +49,7 @@ def main(argv: list[str] | None = None) -> None:
         seed=args.seed,
     )
     df["split"] = df["speaker_key"].map(assignments)
+    _require_konfederacja_in_test(df)
 
     for name in SPLITS:
         part = df.loc[df["split"] == name].drop(columns=["split"])
@@ -77,8 +84,9 @@ def _assign_speakers(
     )
 
     assignments: dict[str, str] = {}
-    # Stratify primarily by side so left/right/center stay balanced across splits.
-    for _, group in speakers.groupby("side", sort=True):
+    # Stratify by club so Konfederacja and the other remaining clubs each
+    # place speakers in train, val, and test.
+    for _, group in speakers.groupby("club", sort=True):
         ids = group["speaker_key"].to_numpy(copy=True)
         rng.shuffle(ids)
         n = len(ids)
@@ -98,6 +106,29 @@ def _assign_speakers(
     return assignments
 
 
+def _omit_small_clubs(df: pd.DataFrame) -> pd.DataFrame:
+    clubs = df["club"].astype(str)
+    dropped = clubs.isin(OMITTED_CLUBS)
+    if not dropped.any():
+        return df
+    counts = clubs.loc[dropped].value_counts()
+    summary = ", ".join(f"{club}={int(count)}" for club, count in counts.items())
+    logger.info("Omitting %s speeches from %s", f"{int(dropped.sum()):,}", summary)
+    return df.loc[~dropped].reset_index(drop=True)
+
+
+def _require_konfederacja_in_test(df: pd.DataFrame) -> None:
+    clubs = set(df["club"].astype(str))
+    if "Konfederacja" not in clubs:
+        return
+    test = df.loc[df["split"] == "test"]
+    speeches = int((test["club"].astype(str) == "Konfederacja").sum())
+    if speeches == 0:
+        raise SystemExit("Konfederacja has no speeches in the test split.")
+    speakers = test.loc[test["club"].astype(str) == "Konfederacja", "speaker_key"].nunique()
+    logger.info("Konfederacja test speeches: %s (%s speakers)", f"{speeches:,}", speakers)
+
+
 def _majority_label(series: pd.Series) -> str:
     return str(series.value_counts().index[0])
 
@@ -106,14 +137,14 @@ def _log_distribution(df: pd.DataFrame) -> None:
     for name in SPLITS:
         part = df.loc[df["split"] == name]
         side_counts = part["side"].value_counts().to_dict()
-        club_counts = part["club"].value_counts().head(8).to_dict()
+        club_counts = part["club"].value_counts().to_dict()
         logger.info(
             "%s side distribution: %s",
             name,
             ", ".join(f"{key}={value}" for key, value in side_counts.items()),
         )
         logger.info(
-            "%s top clubs: %s",
+            "%s clubs: %s",
             name,
             ", ".join(f"{key}={value}" for key, value in club_counts.items()),
         )
@@ -121,7 +152,10 @@ def _log_distribution(df: pd.DataFrame) -> None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Create speaker-wise train/val/test splits for labeled speeches.",
+        description=(
+            "Create speaker-wise train/val/test splits. "
+            "Omits Kukiz15, LD, and PS, and keeps Konfederacja in the test split."
+        ),
     )
     parser.add_argument(
         "--input",

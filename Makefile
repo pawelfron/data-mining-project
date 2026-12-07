@@ -5,7 +5,7 @@ TEXT      ?= Musimy obniżyć podatki dla przedsiębiorców i ograniczyć biurok
 TERMS     ?= 9,10
 
 .DEFAULT_GOAL := help
-.PHONY: setup fetch fetch10 prepare-term prepare-combined train train-side predict predict-club notebook clean clean-all all
+.PHONY: setup fetch fetch10 prepare-term prepare-combined train train-side train-club predict predict-club notebook clean clean-all all
 
 setup:
 	uv sync
@@ -32,6 +32,9 @@ train:
 
 train-side:
 	uv run train-side --splits-dir data/term9/splits --output-dir models/side
+
+train-club:
+	uv run train-club --splits-dir data/term9/splits --output-dir models/club
 
 predict:
 	uv run predict-side "$(TEXT)"

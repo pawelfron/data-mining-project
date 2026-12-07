@@ -1,4 +1,4 @@
-"""Train left/center/right classifiers for each embedding and head.
+"""Train classifiers for each embedding and head.
 
 Embeddings:
   binary_bow  word/bigram presence
@@ -10,11 +10,16 @@ Embeddings:
 Heads:
   logreg      balanced one-vs-rest logistic regression
   mlp         3-layer MLP (Linear → ReLU → Linear → ReLU → Linear)
+  svm         balanced linear SVM (LinearSVC, one-vs-rest)
+  rf          balanced random forest
+
+The same twenty embedding/head pairs train left/center/right (``target="side"``)
+or parliamentary club (``target="club"``).
 
 Examples:
   uv run train-side
-  uv run train-side --embedding tfidf --head logreg
-  uv run train-side --embedding herbert word2vec --head mlp
+  uv run train-side --embedding tfidf --head svm
+  uv run train-club --embedding herbert word2vec --head rf
 """
 
 from __future__ import annotations
@@ -22,18 +27,20 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import classification_report, f1_score
 from sklearn.multiclass import OneVsRestClassifier
+from sklearn.svm import LinearSVC
 
-from data_mining_project.scripts.labels import SIDE_LABELS
+from data_mining_project.scripts.labels import SIDE_LABELS, TERM9_CLUBS
 from data_mining_project.utils.client import configure_logging
 from data_mining_project.utils.herbert import DEFAULT_BATCH_SIZE, DEFAULT_MAX_LENGTH, DEFAULT_MODEL_NAME
 from data_mining_project.utils.mlp_head import (
@@ -48,15 +55,15 @@ from data_mining_project.utils.word2vec import Word2VecConfig
 
 logger = logging.getLogger(__name__)
 
-HEAD_NAMES = ("logreg", "mlp")
+HEAD_NAMES = ("logreg", "mlp", "svm", "rf")
+TARGET_NAMES = ("side", "club")
 SPLIT_NAMES = ("train", "val", "test")
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None, *, target: str = "side") -> None:
     configure_logging()
-    args = _parser().parse_args(argv)
+    args = _parser(target).parse_args(argv)
     splits = _load_splits(args.splits_dir)
-    _check_labels(splits)
     embeddings = _selected(args.embedding, EMBEDDING_NAMES)
     heads = _selected(args.head, HEAD_NAMES)
     run_training(
@@ -83,6 +90,7 @@ def main(argv: list[str] | None = None) -> None:
         herbert_model_name=args.herbert_model,
         herbert_max_length=args.herbert_max_length,
         herbert_batch_size=args.herbert_batch_size,
+        target=target,
     )
 
 
@@ -106,11 +114,14 @@ def run_training(
     herbert_max_length: int = DEFAULT_MAX_LENGTH,
     herbert_batch_size: int = DEFAULT_BATCH_SIZE,
     transform: Callable[[FeatureSet], FeatureSet] | None = None,
+    target: str = "side",
+    classes: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Fit the requested embedding/head pairs and merge scores into metrics.json.
 
-    ``transform`` runs after the embedding is loaded and before either head is
-    fit. It must return a new feature set; the source cache is left unchanged.
+    ``target`` is ``side`` (left/center/right) or ``club``. ``transform`` runs
+    after the embedding is loaded and before any head is fit. It must return a
+    new feature set; the source cache is left unchanged.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     if cache_dir is None:
@@ -123,8 +134,17 @@ def run_training(
     if metrics_path.exists():
         metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
 
-    labels = {split: splits[split]["side"].astype(str).to_numpy() for split in ("val", "test")}
-    train_y = splits["train"]["side"].astype(str).tolist()
+    if target not in TARGET_NAMES:
+        raise SystemExit(f"Unknown target {target!r}. Choose from {TARGET_NAMES}.")
+    if target == "club":
+        _validate_term9_clubs(splits)
+    label_names = tuple(classes) if classes is not None else _label_names(splits, target)
+    _check_labels(splits, target, label_names)
+    observed = {
+        split: splits[split][target].astype(str).to_numpy() for split in ("val", "test")
+    }
+    train_y = splits["train"][target].astype(str).tolist()
+    model_classes = tuple(label for label in label_names if label in set(train_y))
 
     for embedding in embeddings:
         logger.info("Preparing %s features", embedding)
@@ -148,7 +168,8 @@ def run_training(
                 head,
                 features,
                 train_y,
-                labels["val"],
+                observed["val"],
+                classes=model_classes,
                 hidden_dim=hidden_dim,
                 dropout=dropout,
                 epochs=epochs,
@@ -159,14 +180,15 @@ def run_training(
             head_metrics: dict[str, Any] = {}
             for split in ("val", "test"):
                 y_pred = predictor(features.matrices[split])
+                scored = _labels_in_split(observed[split], label_names)
                 text = classification_report(
-                    labels[split],
+                    observed[split],
                     y_pred,
-                    labels=list(SIDE_LABELS),
+                    labels=list(scored),
                     digits=3,
                     zero_division=0,
                 )
-                scores = _scores(labels[split], y_pred)
+                scores = _scores(observed[split], y_pred, scored)
                 logger.info(
                     "%s %s %s accuracy=%.3f macro_f1=%.3f\n%s",
                     embedding,
@@ -177,7 +199,14 @@ def run_training(
                     text,
                 )
                 head_metrics[split] = scores
-            _save_bundle(output_dir / f"{embedding}_{head}.joblib", embedding, head, features, extra)
+            _save_bundle(
+                output_dir / f"{embedding}_{head}.joblib",
+                embedding,
+                head,
+                features,
+                extra,
+                classes=model_classes,
+            )
             metrics[embedding][head] = head_metrics
             _write_metrics(metrics_path, metrics)
 
@@ -191,6 +220,7 @@ def _fit_head(
     train_y: list[str],
     val_y: np.ndarray,
     *,
+    classes: Sequence[str],
     hidden_dim: int,
     dropout: float,
     epochs: int,
@@ -200,20 +230,42 @@ def _fit_head(
 ) -> tuple[Any, dict[str, Any]]:
     """Return a label predictor and the extra fields stored in the joblib bundle."""
     if head == "logreg":
-        classifier = OneVsRestClassifier(
-            LogisticRegression(
-                max_iter=1000,
-                class_weight="balanced",
-                solver="liblinear",
-                random_state=seed,
-            )
+        return _fit_sklearn(
+            OneVsRestClassifier(
+                LogisticRegression(
+                    max_iter=1000,
+                    class_weight="balanced",
+                    solver="liblinear",
+                    random_state=seed,
+                )
+            ),
+            features.matrices["train"],
+            train_y,
         )
-        classifier.fit(features.matrices["train"], train_y)
 
-        def predict(matrix: Any) -> np.ndarray:
-            return np.asarray(classifier.predict(matrix))
+    if head == "svm":
+        return _fit_sklearn(
+            LinearSVC(
+                class_weight="balanced",
+                dual="auto",
+                max_iter=5000,
+                random_state=seed,
+            ),
+            features.matrices["train"],
+            train_y,
+        )
 
-        return predict, {"classifier": classifier}
+    if head == "rf":
+        return _fit_sklearn(
+            RandomForestClassifier(
+                n_estimators=100,
+                class_weight="balanced",
+                random_state=seed,
+                n_jobs=-1,
+            ),
+            features.matrices["train"],
+            train_y,
+        )
 
     if head == "mlp":
         model, classes = fit_mlp(
@@ -221,7 +273,7 @@ def _fit_head(
             train_y,
             features.matrices["val"],
             val_y.tolist(),
-            classes=SIDE_LABELS,
+            classes=classes,
             hidden_dim=hidden_dim,
             dropout=dropout,
             epochs=epochs,
@@ -246,17 +298,28 @@ def _fit_head(
     raise SystemExit(f"Unknown head {head!r}. Choose from {HEAD_NAMES}.")
 
 
+def _fit_sklearn(classifier: Any, matrix: Any, train_y: list[str]) -> tuple[Any, dict[str, Any]]:
+    classifier.fit(matrix, train_y)
+
+    def predict(features: Any, _classifier: Any = classifier) -> np.ndarray:
+        return np.asarray(_classifier.predict(features))
+
+    return predict, {"classifier": classifier}
+
+
 def _save_bundle(
     path: Path,
     embedding: str,
     head: str,
     features: FeatureSet,
     extra: dict[str, Any],
+    *,
+    classes: Sequence[str],
 ) -> None:
     bundle = {
         "embedding": embedding,
         "head": head,
-        "classes": list(SIDE_LABELS),
+        "classes": list(classes),
         "artifact": features.artifact,
         **extra,
     }
@@ -265,10 +328,10 @@ def _save_bundle(
 
 
 def predict_saved(path: Path, features: Any, *, batch_size: int = 256) -> np.ndarray:
-    """Predict side labels from a joblib bundle written by ``run_training``."""
+    """Predict labels from a joblib bundle written by ``run_training``."""
     bundle = joblib.load(path)
     classes = list(bundle["classes"])
-    if bundle["head"] == "logreg":
+    if bundle["head"] != "mlp":
         return np.asarray(bundle["classifier"].predict(features))
     spec = bundle["mlp"]
     model = ThreeLayerMLP(
@@ -282,21 +345,23 @@ def predict_saved(path: Path, features: Any, *, batch_size: int = 256) -> np.nda
     return predict_mlp(model, features, classes, batch_size=batch_size)
 
 
-def _scores(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, Any]:
+def _scores(y_true: np.ndarray, y_pred: np.ndarray, classes: Sequence[str]) -> dict[str, Any]:
+    label_names = list(classes)
     report = classification_report(
         y_true,
         y_pred,
-        labels=list(SIDE_LABELS),
+        labels=label_names,
         digits=3,
         zero_division=0,
         output_dict=True,
     )
-    macro_f1 = float(f1_score(y_true, y_pred, labels=list(SIDE_LABELS), average="macro", zero_division=0))
+    macro_f1 = float(f1_score(y_true, y_pred, labels=label_names, average="macro", zero_division=0))
     return {
         "accuracy": round(float((y_pred == y_true).mean()), 4),
         "macro_f1": round(macro_f1, 4),
+        "labels": label_names,
         "per_class_f1": {
-            label: round(float(report[label]["f1-score"]), 4) for label in SIDE_LABELS
+            label: round(float(report[label]["f1-score"]), 4) for label in label_names
         },
         "report": _json_ready(report),
     }
@@ -339,11 +404,61 @@ def _load_splits(splits_dir: Path) -> dict[str, pd.DataFrame]:
     return splits
 
 
-def _check_labels(splits: dict[str, pd.DataFrame]) -> None:
+def _label_names(splits: dict[str, pd.DataFrame], target: str) -> tuple[str, ...]:
+    if target == "side":
+        return SIDE_LABELS
+    found: set[str] = set()
+    for frame in splits.values():
+        found.update(frame["club"].dropna().astype(str))
+    names = tuple(label for label in TERM9_CLUBS if label in found)
+    if len(names) < 2:
+        raise SystemExit(f"Need at least two club labels, found {list(names)}.")
+    return names
+
+
+def _labels_in_split(y_true: np.ndarray, classes: Sequence[str]) -> tuple[str, ...]:
+    """Keep term-9 clubs that have at least one speech in this split."""
+    present = set(np.asarray(y_true).astype(str))
+    names = tuple(label for label in classes if label in present)
+    if not names:
+        raise SystemExit("Split has none of the term 9 club labels.")
+    return names
+
+
+def _validate_term9_clubs(splits: dict[str, pd.DataFrame]) -> None:
+    """Require every club row to be a term 9 speech with a term 9 club."""
+    allowed = set(TERM9_CLUBS)
     for name, frame in splits.items():
-        found = set(frame["side"].astype(str))
-        missing = [label for label in SIDE_LABELS if label not in found]
-        extra = sorted(found - set(SIDE_LABELS))
+        if "club" not in frame.columns:
+            raise SystemExit(f"{name} is missing column 'club'")
+        if "term" not in frame.columns:
+            raise SystemExit(f"{name} is missing column 'term'; club training uses term 9 only")
+        terms = sorted({int(value) for value in frame["term"].dropna().unique()})
+        if terms != [9]:
+            raise SystemExit(f"{name} terms={terms}; club training uses term 9 only")
+        found = set(frame["club"].astype(str))
+        unexpected = sorted(found - allowed)
+        if unexpected:
+            raise SystemExit(
+                f"{name} has clubs outside term 9: {unexpected}. Allowed: {list(TERM9_CLUBS)}"
+            )
+        absent = [label for label in TERM9_CLUBS if label not in found]
+        logger.info(
+            "%s validated term=9 clubs=%s absent_from_split=%s",
+            name,
+            ", ".join(label for label in TERM9_CLUBS if label in found),
+            absent or "[]",
+        )
+
+
+def _check_labels(splits: dict[str, pd.DataFrame], target: str, classes: Sequence[str]) -> None:
+    allowed = set(classes)
+    for name, frame in splits.items():
+        if target not in frame.columns:
+            raise SystemExit(f"{name} is missing column {target!r}")
+        found = set(frame[target].astype(str))
+        missing = [label for label in classes if label not in found] if target == "side" else []
+        extra = sorted(found - allowed)
         if missing or extra:
             raise SystemExit(f"{name} labels missing={missing or '[]'} unexpected={extra or '[]'}")
 
@@ -358,10 +473,14 @@ def _selected(requested: list[str], allowed: tuple[str, ...]) -> list[str]:
     return [name for name in allowed if name in requested]
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Train left/center/right logistic regression and a 3-layer MLP on each embedding.",
-    )
+def _parser(target: str) -> argparse.ArgumentParser:
+    if target == "club":
+        description = "Train the twenty embedding/head club classifiers."
+        default_output = Path("models/club")
+    else:
+        description = "Train the twenty embedding/head left/center/right classifiers."
+        default_output = Path("models/side")
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--splits-dir",
         type=Path,
@@ -371,7 +490,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("models/side"),
+        default=default_output,
         help="Where to save models and metrics.json",
     )
     parser.add_argument(
@@ -398,7 +517,7 @@ def _parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=[*HEAD_NAMES, "all"],
         default=["all"],
-        help="logreg, mlp, or all",
+        help="logreg, mlp, svm, rf, or all",
     )
     parser.add_argument("--epochs", type=int, default=25, help="Max MLP epochs")
     parser.add_argument("--patience", type=int, default=4, help="MLP early-stopping patience")

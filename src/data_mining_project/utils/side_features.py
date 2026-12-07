@@ -1,4 +1,4 @@
-"""Build side-classification features: BoW variants, Word2Vec, TF-IDF, HerBERT."""
+"""Build speech features: BoW variants, Word2Vec, TF-IDF, HerBERT."""
 
 from __future__ import annotations
 
@@ -333,6 +333,6 @@ def _require_columns(splits: dict[str, pd.DataFrame]) -> None:
     for split in SPLIT_NAMES:
         if split not in splits:
             raise SystemExit(f"Missing split: {split}")
-        missing = {"text", "side"} - set(splits[split].columns)
+        missing = {"text"} - set(splits[split].columns)
         if missing:
             raise SystemExit(f"{split} is missing columns: {sorted(missing)}")
